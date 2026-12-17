@@ -53,10 +53,12 @@ FUNDOS_FECHADOS = {}
 
 
 def ticker_do_isin(isin):
-    m = re.match(r'BR([A-Z0-9]{4})(ACNOR|ACNPR|ACNPA|ACNPB|BDR)', isin)
+    m = re.match(r'BR([A-Z0-9]{4})(ACNOR|ACNPR|ACNPA|ACNPB|BDR|CTF)', isin)
     if not m:
         return None
     base, esp = m.groups()
+    if esp == 'CTF':  # cota de fundo listado (FII, Fiagro)
+        return base + '11'
     if esp == 'BDR':
         return ISIN_BDR.get(base, base + '34')
     return base + ISIN_ESPECIE[esp]
@@ -156,8 +158,12 @@ def movimento(desc):
     if 'IOF S/ RESGATE FUNDOS' in d:
         return 'custo', 'fundo', '', d
     if 'PAGAMENTO DE RESGATE DE RENDA VARI' in d:
-        m = re.search(r'BR([A-Z]{4})', d)
-        return 'venda', 'outro', (m.group(1) + '3') if m else '', d
+        # Fração vendida em leilão após grupamento ou incorporação; o ISIN diz a espécie.
+        m = re.search(r'\b(BR[A-Z0-9]{10})\b', d)
+        t = ticker_do_isin(m.group(1)) if m else None
+        if t is None and m:
+            t = m.group(1)[2:6] + '3'
+        return 'venda', 'outro', t or '', d
     if d.startswith('RESGATE '):
         return 'resgate', 'fundo', '', d
     if d.startswith('SUBSCRIÇÃO') or 'SUBSCRIÇÃO DE SOBRAS' in d:
