@@ -106,6 +106,60 @@ export function investmentRoutes(app: FastifyInstance, db: DB) {
       )
       .all(),
   );
+  // Proventos e dinheiro investido por mês, para o yield sobre o aportado. "Investido" é o saldo
+  // acumulado no fim do mês de aportes + cashback − retiradas − envios ao exterior, ou seja, o
+  // dinheiro que ficou nesta corretora (os proventos do exterior não entram em asset_income).
+  // "Em renda fixa" é o acumulado de aplicações − resgates em Tesouro, fundos e CDB; o resto do
+  // investido é tratado como ações e FIIs (inclui o caixa parado). Os proventos de renda variável
+  // são os de ações, BDRs, ETFs e FIIs.
+  app.get('/income/yield', async () => {
+    const incomeRows = db
+      .prepare(
+        `SELECT substr(i.date, 1, 7) AS month, SUM(i.amount_cents) AS total,
+           SUM(CASE WHEN a.asset_class IN ('acao', 'bdr', 'etf', 'fii') THEN i.amount_cents ELSE 0 END) AS rv
+         FROM asset_income i JOIN assets a ON a.id = i.asset_id GROUP BY month`,
+      )
+      .all() as { month: string; total: number; rv: number }[];
+    const income = new Map(incomeRows.map((r) => [r.month, r]));
+    const fixed = new Map(
+      (db
+        .prepare(
+          `SELECT substr(date, 1, 7) AS month, -SUM(amount_cents) AS total FROM account_movements
+           WHERE kind IN ('aplicacao', 'resgate') AND product IN ('tesouro', 'fundo', 'cdb') GROUP BY month`,
+        )
+        .all() as { month: string; total: number }[]).map((r) => [r.month, r.total]),
+    );
+    const flows = new Map(
+      (db
+        .prepare(
+          `SELECT substr(date, 1, 7) AS month, SUM(amount_cents) AS total FROM account_flows
+           WHERE kind IN ('aporte', 'cashback', 'retirada', 'exterior') GROUP BY month`,
+        )
+        .all() as { month: string; total: number }[]).map((r) => [r.month, r.total]),
+    );
+    const known = [...income.keys(), ...flows.keys()].sort();
+    if (!known.length) return [];
+    const now = new Date().toISOString().slice(0, 7);
+    const last = known[known.length - 1] > now ? known[known.length - 1] : now;
+    const out: { month: string; income_cents: number; income_rv_cents: number; invested_cents: number; fixed_income_cents: number }[] = [];
+    let invested = 0;
+    let fixedIncome = 0;
+    for (let y = Number(known[0].slice(0, 4)), m = Number(known[0].slice(5, 7)); ; m === 12 ? (y++, (m = 1)) : m++) {
+      const month = `${y}-${String(m).padStart(2, '0')}`;
+      invested += flows.get(month) ?? 0;
+      fixedIncome += fixed.get(month) ?? 0;
+      const inc = income.get(month);
+      out.push({
+        month,
+        income_cents: inc?.total ?? 0,
+        income_rv_cents: inc?.rv ?? 0,
+        invested_cents: invested,
+        fixed_income_cents: Math.max(0, fixedIncome),
+      });
+      if (month === last) break;
+    }
+    return out;
+  });
   registerCrud(app, db, { path: '/income', table: 'asset_income', schema: incomeSchema, orderBy: 'date DESC', skipList: true });
 
   // --- Carteira (snapshots) ------------------------------------------------
